@@ -432,8 +432,8 @@ recurses down a layer group even if it passes the test"
    (((mode selmode) 2))
    (lambda (source target opts)
      (let ((xy (gimp-drawable-offsets source))
-           (width (car (gimp-drawable-width source)))
-           (height (car (gimp-drawable-height source))))
+           (width (car (gimp-drawable-get-width source)))
+           (height (car (gimp-drawable-get-height source))))
        (select-rectangle img mode (car xy) (cadr xy) width height)))))
 
 (define (layerscript-sbox img params)
