@@ -11,6 +11,7 @@
     h2 { margin-top: 2rem; border-bottom: 1px solid #ccc; padding-bottom: .25rem; }
     code, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
     code { background: #f3f3f3; padding: .1rem .25rem; border-radius: 3px; }
+    code.colr {background-color: #888; font-weight: bold; }
     pre { background: #f6f6f6; border: 1px solid #ddd; padding: .8rem; overflow-x: auto; white-space: pre-wrap; }
     table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
     th, td { border: 1px solid #ccc; padding: .5rem; text-align: left; vertical-align: top; }
@@ -24,17 +25,17 @@
 </head>
 <body>
   <h1>LayerScript reference</h1>
-  <p>LayerScript applies small programs stored in GIMP layer names. This page describes the tag syntax, the actions in <code>*layerscript-actions*</code>, and the argument formats used by the current script.</p>
+  <p>LayerScript applies persistent non-destructive transformations to a layer based on tags in the layer's name. This page describes the tag syntax, supported actions and their arguments.</p>
 
-  <h2>General concept</h2>
+  <h2>General concepts</h2>
   <ul>
-    <li>A tag is written in a layer name inside braces: <code>Layer name {action:arguments|next-action:arguments}</code>.</li>
-    <li>Actions run from left to right. A vertical bar <code>|</code> separates actions; a colon <code>:</code> separates an action name from its arguments and separates individual arguments.</li>
-    <li>Arguments are positional. An empty field keeps its place and uses the default when one exists. For example, <code>smove:5::120</code> supplies <code>x=5</code>, leaves <code>y</code> at its default of <code>0</code>, and supplies <code>angle=120</code>.</li>
-    <li>A layer name can contain multiple brace groups; they are processed in order. Layers without tags, such as <code>Background</code>, are not modified by an action.</li>
-    <li>LayerScript recursively visits layers and groups. It keeps generated working layers and parasite/tattoo information so repeated runs can update them. Selection state is saved and restored around tag processing.</li>
+    <li>A tag is written in a layer name inside braces: <code>Layer name {action:arg1:arg2|next-action:arg3}</code>.</li>
+    <li>Actions are executed from left to right. A vertical bar <code>|</code> separates actions; a colon <code>:</code> is placed between the action name and its arguments, as well as between arguments.</li>
+    <li>Arguments are positional. Pass an empty argument to use the default value. For example, <code>smove:5::120</code> supplies <code>x=5</code>, leaves <code>y</code> at its default of <code>0</code>, and supplies <code>angle=120</code>.</li>
+    <li>A layer name can contain multiple tags; they are processed in order. Layers without tags are not modified by an action.</li>
+    <li>LayerScript recursively visits layers and groups. It saves metadata related to generated layers, so repeated runs update them instead of creating new ones.</li>
     <li>Most actions operate on a generated target/working layer. Selection actions operate on the image selection. The <code>source</code>, <code>next</code>/<code>&gt;</code>, and <code>prev</code>/<code>&lt;</code> actions control which linked layer subsequent actions use.</li>
-    <li>Unknown action names are ignored. <code>move</code> and the navigation actions also participate in LayerScript’s reset handling when generated layers are rebuilt.</li>
+    <li>Unknown action names are ignored</li>
   </ul>
   <p>Run the existing <strong>Process LayerScript tags</strong> filter from <code>&lt;Image&gt;/Script-Fu/LayerScript</code>.</p>
 
@@ -42,7 +43,7 @@
   <pre>Layer name {alpha|feather:10|fill:1|&gt;|feather:20|fill:2}
 l2 {alpha|smove:5::120|blurshape:(0,0,0)}
 Layer {dropshadow|move:10:10}</pre>
-  <p class="small">These three lines are examples from <code>layerscript-test.xcf</code>.</p>
+  <p class="small">These three lines are examples from <code>layerscript-test.xcf</code> (download it from the <code>examples</code> folder in the repository).</p>
 
   <h3>Common argument types</h3>
   <table>
@@ -64,7 +65,7 @@ Layer {dropshadow|move:10:10}</pre>
     <tbody>
       <tr><td><code>0</code></td><td><code>+</code>, <code>add</code></td><td>Add to the current selection.</td></tr>
       <tr><td><code>1</code></td><td><code>-</code>, <code>subtract</code></td><td>Subtract from the current selection.</td></tr>
-      <tr><td><code>2</code></td><td><code>=</code>, <code>replace</code></td><td>Replace the current selection. This is the default for <code>alpha</code>, <code>lbox</code>, and <code>sbox</code>.</td></tr>
+      <tr><td><code>2</code></td><td><code>=</code>, <code>replace</code></td><td>Replace the current selection. This is the default value.</td></tr>
       <tr><td><code>3</code></td><td><code>^</code>, <code>x</code>, <code>intersect</code></td><td>Intersect with the current selection.</td></tr>
     </tbody>
   </table>
@@ -74,9 +75,9 @@ Layer {dropshadow|move:10:10}</pre>
   <table>
     <thead><tr><th>Form</th><th>Examples</th><th>Meaning</th></tr></thead>
     <tbody>
-      <tr><td>Register number</td><td><code>0</code>, <code>1</code>, <code>2</code></td><td>A nonnegative integer naming color register <code>N</code>. Registers are stored on the master/tagged layer as <code>lscrcolor-N</code> parasites.</td></tr>
-      <tr><td>Hex RGB</td><td><code>#000000</code>, <code>#ff8000</code></td><td>Exactly <code>#</code> followed by six hexadecimal digits.</td></tr>
-      <tr><td>RGB tuple</td><td><code>(0,0,0)</code>, <code>(255,128,0)</code></td><td>Exactly three comma-separated integer components, each from 0 to 255.</td></tr>
+      <tr><td>Register number</td><td><code>0</code>, <code>1</code>, <code>2</code></td><td>A nonnegative integer naming color register <code>N</code>. Registers values are persistent and saved in the layer metadata.</td></tr>
+      <tr><td>Hex RGB</td><td><code class="colr"><span style="color: #000000">#000000</span></code>, <code class="colr"><span style="color: #ff8000">#ff8000</span></code></td><td> <code>#</code> followed by six hexadecimal digits.</td></tr>
+      <tr><td>RGB tuple</td><td><code>(0,0,0)</code>, <code>(255,128,0)</code></td><td>Three comma-separated integer components, each from 0 to 255.</td></tr>
     </tbody>
   </table>
   <p class="note"><strong>Important:</strong> a numeric color such as <code>0</code> or <code>1</code> is a register number, not a literal gray/black color. Use <code>(0,0,0)</code> or <code>#000000</code> for literal black. Color names such as <code>red</code> are not accepted by the tag color parser.</p>
@@ -106,10 +107,8 @@ Layer {dropshadow|move:10:10}</pre>
       <tr><td><code>opacity</code></td><td><code>opacity</code> (<code>float</code>, default <code>100</code>)</td><td>Set the target layer’s opacity, clamped to the range 0–100.</td></tr>
       <tr><td><code>move</code></td><td><code>x</code> (<code>float</code>, default <code>0</code>), <code>y</code> (<code>float</code>, default <code>0</code>), <code>angle</code> (<code>float</code>, optional)</td><td>Translate the target layer by <code>x</code>, <code>y</code>, using the same optional polar calculation as <code>smove</code>. Reset handling restores layer offsets when generated layers are rebuilt.</td></tr>
       <tr><td><code>source</code></td><td><code>src</code> (<code>pint</code>, default <code>0</code>)</td><td>Set the numeric source selector used by subsequent actions. The default <code>0</code> selects the original tagged layer.</td></tr>
-      <tr><td><code>&gt;</code></td><td><code>src</code> (<code>pint</code>, optional)</td><td>Advance to the next linked layer. The optional <code>src</code> explicitly sets the source selector for subsequent actions.</td></tr>
-      <tr><td><code>next</code></td><td><code>src</code> (<code>pint</code>, optional)</td><td>Alias of <code>&gt;</code>: advance to the next linked layer, with an optional source-selector override.</td></tr>
-      <tr><td><code>&lt;</code></td><td><code>src</code> (<code>pint</code>, optional)</td><td>Move to the previous linked layer without going below index 0. The optional <code>src</code> explicitly sets the source selector.</td></tr>
-      <tr><td><code>prev</code></td><td><code>src</code> (<code>pint</code>, optional)</td><td>Alias of <code>&lt;</code>: move to the previous linked layer, with an optional source-selector override.</td></tr>
+      <tr><td><code>&gt;</code> or <code>next</code></td><td><code>src</code> (<code>pint</code>, optional)</td><td>Advance to the next linked layer. The optional <code>src</code> explicitly sets the source selector for subsequent actions.</td></tr>
+      <tr><td><code>&lt;</code> or <code>prev</code></td><td><code>src</code> (<code>pint</code>, optional)</td><td>Move to the previous linked layer without going below index 0. The optional <code>src</code> explicitly sets the source selector.</td></tr>
     </tbody>
   </table>
 
@@ -117,9 +116,13 @@ Layer {dropshadow|move:10:10}</pre>
   <p>For <code>smove</code> and <code>move</code>, when <code>angle</code> is supplied it is interpreted in degrees. LayerScript calculates the offset as follows, where <code>len = sqrt(x² + y²)</code>:</p>
   <pre>x' = len * sin(angle)
 y' = -len * cos(angle)</pre>
-  <p>This is why an empty argument can be useful in a polar-style offset such as <code>smove:5::120</code>: <code>x=5</code>, <code>y</code> defaults to <code>0</code>, and <code>angle=120</code>.</p>
+  <p>This can be used to specify just one coordinate and an angle to move in a specific direction, for example <code>smove:5::120</code>: <code>x=5</code>, <code>y</code> defaults to <code>0</code>, and <code>angle=120</code>.</p>
 
   <h2>Examples from <code>layerscript-test.xcf</code></h2>
+  <div class="example">
+    <h3><code>Layerscript test {gff:3:3:#ffff00}</code></h3>
+    <p>Use grow-feather-fill combined action, growing selection by 3px, feathering it by 3px and filling with yellow color <code class="colr"><span style="color:#ffff00">#ffff00</span></code></p>
+  </div>
   <div class="example">
     <h3><code>Layer {dropshadow|move:10:10}</code></h3>
     <p>Create a drop shadow using the default shadow arguments, then move the resulting target layer by <code>x=10</code>, <code>y=10</code>.</p>
@@ -130,11 +133,11 @@ y' = -len * cos(angle)</pre>
   </div>
   <div class="example">
     <h3><code>Layer {alpha|feather:10|fill:1|&gt;|feather:20|fill:2}</code></h3>
-    <p>Select alpha, feather by 10, and fill using color register <code>1</code>. Then advance to the next linked layer with <code>&gt;</code>, feather by 20, and fill using color register <code>2</code>. Set those registers with <strong>Modify color registers…</strong>, or let LayerScript initialize them from the foreground color.</p>
+    <p>Select alpha, feather by 10, and fill using color register <code>1</code>. Then advance to the next linked layer with <code>&gt;</code>, feather by 20, and fill using color register <code>2</code>. The register colors are already stored in XCF, but can be modified using <strong>Modify color registers…</strong> option.</p>
   </div>
   <div class="example">
     <h3><code>Background</code></h3>
-    <p>No brace group is present, so this layer has no LayerScript actions to process.</p>
+    <p>No tag is present, so this layer has no LayerScript actions to process.</p>
   </div>
 </body>
 </html>
