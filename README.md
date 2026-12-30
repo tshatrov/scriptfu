@@ -1,9 +1,11 @@
 Grue's GIMP scripts
 ===================
 
-My Script-Fu scripts for GIMP.
+My Script-Fu scripts for GIMP. Note that in GIMP 3 even Script-Fu scripts go under plug-ins folder.
 
-AnimStack (not yet GIMP 3 compatible)
+This is GIMP 3 compatible branch. For 2.10 compatible scripts [look here](https://github.com/tshatrov/scriptfu/tree/gimp-2.10).
+
+AnimStack (GIMP 3 compatible)
 ---------
 Animation tools package
 
