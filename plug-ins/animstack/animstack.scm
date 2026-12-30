@@ -1,6 +1,8 @@
 ;;; GIMP Animation Tools
 ;;; by Timofei Shatrov
-;;; v. 0.64
+;;; v. 0.65 - GIMP 3 compatible
+;;; put this file under plug-ins/animstack/animstack.scm in your GIMP 3 plug-ins folder
+
 
 (define (display-to-string value)
   "Prints anything to string using display function"
@@ -32,12 +34,26 @@
       ((= i len))
     (fn (vector-ref vec i) i)))
 
-(define (is-true? fn item)
-  ;; does fn return '(TRUE) ?
-  (= (car (fn item)) TRUE))
-
 (define (int-round x)
   (inexact->exact (round x)))
+
+(macro (prog1 form)
+  (let ((res (gensym)))
+    `(let ((,res ,(cadr form)))
+       ,@(cddr form)
+       ,res)))
+
+(define (last lst)
+  (if (null? (cdr lst)) lst (last (cdr lst))))
+
+(define *pi* (* (atan 1.0) 4))
+
+(define (selection-exists? img)
+  (not (gimp-selection-is-empty img)))
+
+(define (layer-has-mask? layer)
+  (let ((mask (gimp-layer-get-mask layer)))
+    (and mask (not (= mask -1)) #t)))
 
 (define *default-animstack-hash-size* 200)
 
@@ -101,9 +117,9 @@
 (define (flatten-layer-group img layer)
   "Flatten a single layer group"
   ;; ok... there is no function for that... gotta do it the hard way...
-  (let ((layers (cadr (gimp-image-get-layers img))))
+  (let ((layers (gimp-image-get-layers img)))
     (vector-for-each
-     (lambda (lr) (gimp-item-set-visible lr (if (= lr layer) TRUE FALSE)))
+     (lambda (lr) (gimp-item-set-visible lr (if (= lr layer) #t #f)))
      layers)
     ;; do we need to make every sublayer of layer visible at this point?
     (gimp-image-merge-visible-layers img EXPAND-AS-NECESSARY)))
@@ -112,21 +128,21 @@
   "Flatten all layer groups in an image"
   (gimp-image-undo-group-start img)
   (let* ((get-layers (gimp-image-get-layers img))
-         (layers (cadr get-layers))
-         (visi-status (make-vector (car get-layers)))
+         (layers get-layers)
+         (visi-status (make-vector (vector-length get-layers)))
          (i 0)
          )
     ;; remember visibility status
     (vector-for-each
      (lambda (layer)
-       (let ((visible (car (gimp-item-get-visible layer))))
+       (let ((visible (gimp-item-get-visible layer)))
          (vector-set! visi-status i visible)
          (set! i (+ i 1))))
      layers)
     ;; flatten each layer group
     (vector-for-each
      (lambda (layer)
-       (if (is-true? gimp-item-is-group layer)
+       (if (gimp-item-is-group layer)
            (flatten-layer-group img layer)))
      layers)
     ;; restore visibility status (note that old layers list is useless now)
@@ -135,13 +151,15 @@
      (lambda (layer)
        (gimp-item-set-visible layer (vector-ref visi-status i))
        (set! i (+ i 1)))
-     (cadr (gimp-image-get-layers img))))
+     (gimp-image-get-layers img)))
   (gimp-image-undo-group-end img)
   (gimp-displays-flush))
 
-(define script-fu-flatten-layer-groups flatten-layer-groups)
+(define (script-fu-flatten-layer-groups img drawables)
+  (script-fu-use-v3)
+  (flatten-layer-groups img))
 
-(script-fu-register
+(script-fu-register-filter
  "script-fu-flatten-layer-groups"
  "Flatten Layer Groups"
  "Flattens all layer groups in an image"
@@ -149,8 +167,7 @@
  "Copyright 2012"
  "June 15, 2012"
  "RGB RGBA GRAY GRAYA"
- SF-IMAGE     "Image to use"       0
- )
+ SF-ONE-OR-MORE-DRAWABLE)
 
 (script-fu-menu-register "script-fu-flatten-layer-groups" "<Image>/Image")
 
@@ -168,12 +185,12 @@
 
 (define (groupify-layer img layer)
   "If layer is not a layer group, make a layer group containing only layer"
-  (if (not (is-true? gimp-item-is-group layer))
-      (let ((group (car (gimp-layer-group-new img)))
-            (layer-name (car (gimp-item-get-name layer)))
+  (if (not (gimp-item-is-group layer))
+      (let ((group (gimp-group-layer-new img ""))
+            (layer-name (gimp-item-get-name layer))
             (default-name-function ;; potentially customizable?
               (lambda (str) (string-append "+ " str))))
-        (gimp-image-set-active-layer img layer)
+        (gimp-image-set-selected-layers img (vector layer))
         (gimp-item-set-name group (default-name-function layer-name))
         (gimp-image-insert-layer img group 0 -1)
         (gimp-image-reorder-item img layer group 0)
@@ -184,7 +201,7 @@
 (define (put-layer-in-group img layer parent position . rest)
   "Position might be a positive (counted from the top) or negative (from the bottom)"
   (let* ((group (groupify-layer img parent))
-         (group-length (car (gimp-item-get-children group)))
+         (group-length (vector-length (gimp-item-get-children group)))
          (pos (if (< position 0)
                   (max 0 (+ group-length position 1))
                   (min group-length position)))
@@ -194,13 +211,13 @@
 
 
 (define (get-layer-in-group group position)
-  (if (is-true? gimp-item-is-group group)
+  (if (gimp-item-is-group group)
       (let* ((group-children (gimp-item-get-children group))
-             (group-length (car group-children))
+             (group-length (vector-length group-children))
              (pos (if (< position 0)
                       (max 0 (+ group-length position))
                       (min (- group-length 1) position))))
-        (vector-ref (cadr group-children) pos))
+        (vector-ref group-children pos))
       group))
 
 
@@ -219,13 +236,13 @@ exception as of GIMP 2.8. Returns #f if not a number."
   (set! animstack-save-selection
         (lambda (img)
           (set! sel #f)
-          (if (is-true? gimp-selection-bounds img)
-              (set! sel (car (gimp-selection-save img))))))
+          (if (selection-exists? img)
+              (set! sel (gimp-selection-save img)))))
   (set! animstack-restore-selection
         (lambda (img)
           (if sel
               (begin
-                (gimp-selection-load sel)
+                (gimp-image-select-item img CHANNEL-OP-REPLACE sel)
                 (gimp-image-remove-channel img sel))
               (gimp-selection-none img)))))
 
@@ -282,7 +299,7 @@ where tag might be #f"
 
 (define (extract-animstack-tags layer . params)
   "Returns list of animstack tags in the form (tag . parameters)"
-  (let loop ((layer-name-list (string->list (car (gimp-item-get-name layer)))))
+  (let loop ((layer-name-list (string->list (gimp-item-get-name layer))))
     (let ((tagtail (memv #\[ layer-name-list)))
       (if tagtail
           (let* ((parsed (parse-animstack-tag (list->string tagtail)))
@@ -362,7 +379,7 @@ where tag might be #f"
 
 (define (default-copy-name item . prefixargs)
   (let ((prefix (if (pair? prefixargs) (car prefixargs) "* ")))
-    (string-append prefix (strip-tags (car (gimp-item-get-name item))))))
+    (string-append prefix (strip-tags (gimp-item-get-name item)))))
 
 (define (get-bindings bindings)
   (map (lambda (g) (list (car g) ((cadr g)))) bindings))
@@ -379,7 +396,7 @@ where tag might be #f"
              (apply-effects (apply-effects-simple img (list-ref opts 3)
                                                   bindings #f)))
         (if (caar opts) (apply-effects source target))
-        (let ((new (car (gimp-layer-copy source FALSE))))
+        (let ((new (gimp-layer-copy source)))
           (gimp-item-set-name new copy-name)
           (set! target (put-layer-in-group img new target pos gimp-image-insert-layer))
           (process-dup-options* opts img bindings target (dup-getter img new))
@@ -394,7 +411,7 @@ where tag might be #f"
   (lambda (img layer opts . params)
     (let* ((limit (if (null? params) #f (car params)))
            (start (get-start-position img layer opts))
-           (layers (cadr (gimp-image-get-layers img)))
+           (layers (gimp-image-get-layers img))
            (getter (layer-getter layers))
            (next (animstack-next-fn delta opts))
            (action (actionfn img layer pos opts))
@@ -427,8 +444,8 @@ where tag might be #f"
 (define animstack-noop (animstack-common -1 -1 noop-action))
 
 (define (get-roll-layer-list layer)
-  (if (is-true? gimp-item-is-group layer)
-      (vector->list (cadr (gimp-item-get-children layer)))
+  (if (gimp-item-is-group layer)
+      (vector->list (gimp-item-get-children layer))
       (list layer)))
 
 
@@ -475,7 +492,7 @@ where tag might be #f"
                                           (effect img layer target bindings src))
                                         (list-ref opts 3)))))
         (if (caar opts) (apply-effects layer source))
-        (let ((new (car (gimp-layer-copy layer FALSE))))
+        (let ((new (gimp-layer-copy layer)))
           (gimp-item-set-name new (default-copy-name new))
           (set! target (put-layer-in-group img new target pos gimp-image-insert-layer))
           (process-dup-options* opts img bindings target (dup-getter img new))
@@ -487,7 +504,7 @@ where tag might be #f"
   (with-params
    ((pos -1) limit (roll-offset 0))
    (let* ((start (get-start-position img layer opts))
-          (layers (cadr (gimp-image-get-layers img)))
+          (layers (gimp-image-get-layers img))
           (getter (layer-getter layers))
           (next (animstack-next-fn -1 opts))
           (action (roll-action img layer pos opts roll-offset))
@@ -514,18 +531,16 @@ where tag might be #f"
 
 (define (layer-matte-cutout img layer bg-layer threshold)
   (animstack-save-selection img)
-  (if (is-true? gimp-selection-bounds img)
-      (set! sel (car (gimp-selection-save img))))
-  (gimp-item-set-visible bg-layer FALSE)
+  (gimp-item-set-visible bg-layer #f)
   (gimp-image-select-item img CHANNEL-OP-REPLACE layer)
-  (let ((chl (car (gimp-selection-save img))))
+  (let ((chl (gimp-selection-save img)))
     (gimp-selection-none img)
-    (gimp-drawable-threshold chl HISTOGRAM-VALUE 0 (/ threshold 255))
+    (gimp-threshold chl 0 threshold)
     (gimp-image-select-item img CHANNEL-OP-REPLACE chl)
     (gimp-image-remove-channel img chl))
   (gimp-layer-add-alpha bg-layer)
-  (gimp-edit-clear bg-layer)
-  (gimp-item-set-visible bg-layer TRUE)
+  (gimp-drawable-edit-clear bg-layer)
+  (gimp-item-set-visible bg-layer #t)
   (animstack-restore-selection img))
 
 ;;TODO: fix terrible copy pasting of copy-action
@@ -536,7 +551,7 @@ where tag might be #f"
              (apply-effects (apply-effects-simple img (list-ref opts 3)
                                                   bindings #f)))
         (if (caar opts) (apply-effects source target))
-        (let ((new (car (gimp-layer-copy source FALSE))))
+        (let ((new (gimp-layer-copy source)))
           (gimp-item-set-name new copy-name)
           (set! target (put-layer-in-group img new target pos gimp-image-insert-layer))
           (process-dup-options* opts img bindings target (dup-getter img new))
@@ -577,31 +592,31 @@ where tag might be #f"
 (define (render-layer-group img group interval)
   "Like flatten-layer-group, but returns a new layer instead of merging"
   (let ((name (default-copy-name group "R "))
-        (layers (cadr (gimp-image-get-layers img)))
+        (layers (gimp-image-get-layers img))
         (result #f)
         (changed '()))
     (vector-for-each
-     (lambda (lr) (gimp-item-set-visible lr (if (= lr group) TRUE FALSE)))
+     (lambda (lr) (gimp-item-set-visible lr (if (= lr group) #t #f)))
      layers)
     (if interval
         (vector-for-each-i
          (lambda (lr i)
            (if (not (<= (car interval) i (cdr interval)))
                (begin
-                 (set! changed (cons (cons lr (car (gimp-item-get-visible lr))) changed))
-                 (gimp-item-set-visible lr FALSE))))
-         (cadr (gimp-item-get-children group))))
-    (set! result (car (gimp-layer-new-from-visible img img name)))
+                 (set! changed (cons (cons lr (gimp-item-get-visible lr)) changed))
+                 (gimp-item-set-visible lr #f))))
+         (gimp-item-get-children group)))
+    (set! result (gimp-layer-new-from-visible img img name))
     (if (pair? changed)
         (for-each (lambda (lv) (gimp-item-set-visible (car lv) (cdr lv))) changed))
     (vector-for-each
-     (lambda (lr) (gimp-item-set-visible lr TRUE))
+     (lambda (lr) (gimp-item-set-visible lr #t))
      layers)
     result))
 
 (define (animstack-get-interval group only interval)
-  (if (is-true? gimp-item-is-group group)
-      (let* ((nlayers (car (gimp-item-get-children group)))
+  (if (gimp-item-is-group group)
+      (let* ((nlayers (vector-length (gimp-item-get-children group)))
              (onlypos (if (< only 0)
                           (max 0 (+ nlayers only))
                           (min (- nlayers 1) only))))
@@ -631,7 +646,7 @@ where tag might be #f"
                           (lambda (i) (not (= i 0))))))
             (vector-for-each-i
              (lambda (layer i) (if (test i) (gimp-image-remove-layer img layer)))
-             (cadr (gimp-item-get-children target)))))
+             (gimp-item-get-children target))))
       (apply-effects new target) ;; render is always non-cumulative
       )))
 
@@ -648,17 +663,19 @@ where tag might be #f"
 (define (animstack-sample-to-target img source target x y width height)
   (animstack-save-selection img)
   (gimp-selection-none img)
-  (gimp-edit-clear target)
+  (gimp-drawable-edit-clear target)
   (gimp-image-select-rectangle img CHANNEL-OP-REPLACE x y width height)
-  (if (is-true? gimp-edit-copy source)
-      (let ((fl (car (gimp-edit-paste target FALSE)))
-            (offsets (gimp-drawable-offsets target))
-            (new-width (car (gimp-drawable-width target)))
-            (new-height (car (gimp-drawable-height target))))
-        ;;(gimp-context-set-interpolation INTERPOLATION-CUBIC)
-        (gimp-layer-scale fl new-width new-height TRUE)
-        (gimp-layer-set-offsets fl (car offsets) (cadr offsets))
-        (gimp-floating-sel-anchor fl)))
+  (if (gimp-edit-copy (vector source))
+      (let* ((pasted (gimp-edit-paste target #f))
+             (offsets (gimp-drawable-get-offsets target))
+             (new-width (gimp-drawable-get-width target))
+             (new-height (gimp-drawable-get-height target)))
+        (if (> (vector-length pasted) 0)
+            (let ((fl (vector-ref pasted (- (vector-length pasted) 1))))
+              ;;(gimp-context-set-interpolation INTERPOLATION-CUBIC)
+              (gimp-layer-scale fl new-width new-height #t)
+              (gimp-layer-set-offsets fl (car offsets) (cadr offsets))
+              (gimp-floating-sel-anchor fl)))))
   (animstack-restore-selection img))
 
 (define (animstack-linear-transition count coords1 coords2)
@@ -721,13 +738,13 @@ where tag might be #f"
       (lambda (n) (vector-ref segment-map n))))))
 
 (define (get-layer-coords layer)
-  (let ((offsets (gimp-drawable-offsets layer))
-        (width (car (gimp-drawable-width layer)))
-        (height (car (gimp-drawable-height layer))))
+  (let ((offsets (gimp-drawable-get-offsets layer))
+        (width (gimp-drawable-get-width layer))
+        (height (gimp-drawable-get-height layer)))
     (list (car offsets) (cadr offsets) width height)))
 
 (define (get-toplevel-parent layer)
-  (let ((parent (car (gimp-item-get-parent layer))))
+  (let ((parent (gimp-item-get-parent layer)))
     (if (= parent -1)
         layer
         (get-toplevel-parent parent))))
@@ -737,8 +754,8 @@ where tag might be #f"
          (tl (list-ref (car opts) 2))
          (count 0)
          (toplevel (get-toplevel-parent layer))
-         (pos (car (gimp-image-get-item-position img toplevel)))
-         (layers (cadr (gimp-image-get-layers img)))
+         (pos (gimp-image-get-item-position img toplevel))
+         (layers (gimp-image-get-layers img))
          (last (- (vector-length layers) 1))
          (terminate #f))
     (do ((i pos (+ i (if reverse 1 -1))))
@@ -750,9 +767,8 @@ where tag might be #f"
             (set! terminate #t))))))
 
 (define (make-temp-sampler-layer img group width height)
-  (let ((layer (car (gimp-layer-new img width height RGBA-IMAGE
-                                    "Sample layer"
-                                    100 NORMAL-MODE))))
+  (let ((layer (gimp-layer-new img "Sample layer" width height RGBA-IMAGE
+                                    100 LAYER-MODE-NORMAL)))
     (gimp-image-insert-layer img layer group 0)
     (gimp-layer-set-offsets layer 0 0)
     layer))
@@ -785,7 +801,7 @@ where tag might be #f"
         (apply animstack-sample-to-target img src temp-layer (car pt))
         (animstack-set-motion (cadr pt))
         (if (caar opts) (apply-effects temp-layer target))
-        (let ((new (car (gimp-layer-copy temp-layer FALSE))))
+        (let ((new (gimp-layer-copy temp-layer)))
           (gimp-item-set-name new (default-copy-name new))
           (set! target (put-layer-in-group img new target pos gimp-image-insert-layer))
           (process-dup-options* opts img bindings target (dup-getter img new))
@@ -800,8 +816,8 @@ where tag might be #f"
       (height #f))
   (set! animstack-remember-image-size
         (lambda (img)
-          (set! width (car (gimp-image-width img)))
-          (set! height (car (gimp-image-height img)))))
+          (set! width (gimp-image-get-width img))
+          (set! height (gimp-image-get-height img))))
   (set! animstack-restore-image-size
         (lambda (img)
           (gimp-image-resize img width height 0 0))))
@@ -810,10 +826,10 @@ where tag might be #f"
 (define (animstack-sampler img layer opts . params)
   (with-params
    ((pos -1) count limit (roll-mode -1)
-    (width (car (gimp-image-width img)))
-    (height (car (gimp-image-height img))))
+    (width (gimp-image-get-width img))
+    (height (gimp-image-get-height img)))
    (let* ((start (get-start-position img layer opts))
-          (layers (cadr (gimp-image-get-layers img)))
+          (layers (gimp-image-get-layers img))
           (getter (layer-getter layers))
           (next (animstack-next-fn -1 opts))
           )
@@ -821,8 +837,7 @@ where tag might be #f"
      (let* ((group (groupify-layer img layer))
             (temp-layer #f)
             (srcs (gimp-item-get-children group))
-            (src-count (car srcs))
-            (srcs (cadr srcs))
+            (src-count (vector-length srcs))
             (source #f)
             (node-layers #f))
        (if (= src-count 0) (error "Empty sampler"))
@@ -833,9 +848,9 @@ where tag might be #f"
 
        (animstack-remember-image-size img)
        ;; need to resize the image so that it includes the whole source
-       (let ((source-offsets (gimp-drawable-offsets source))
-             (source-width (car (gimp-drawable-width source)))
-             (source-height (car (gimp-drawable-height source))))
+       (let ((source-offsets (gimp-drawable-get-offsets source))
+             (source-width (gimp-drawable-get-width source))
+             (source-height (gimp-drawable-get-height source)))
          (gimp-image-resize img (+ (car source-offsets) source-width)
                             (+ (cadr source-offsets) source-height) 0 0))
        (set! node-layers
@@ -861,7 +876,7 @@ where tag might be #f"
 ;; Duplicate trees
 
 (define (dup-getter img layer)
-  (let ((pos (car (gimp-image-get-item-position img layer))))
+  (let ((pos (gimp-image-get-item-position img layer)))
     (lambda (target) (get-layer-in-group target pos))))
 
 (define (process-dup-options dup-options img bindings target getter)
@@ -871,7 +886,7 @@ where tag might be #f"
          ;; range set to always true because it gets confusing otherwise
          (apply-effects (lambda (layer tgt effects)
                           ((apply-effects-simple img effects bindings #f (lambda (n) #t)) layer tgt)))
-         (pos (car (gimp-image-get-item-position img target)))
+         (pos (gimp-image-get-item-position img target))
          )
     (letrec ((branch-out
               (lambda (from opts old-be old-de)
@@ -909,16 +924,16 @@ where tag might be #f"
   (let ((dup-opts (get-dup-opts opts)))
     (if dup-opts
         (cadar dup-opts)
-        (car (gimp-image-get-item-position img layer)))))
+        (gimp-image-get-item-position img layer))))
 
 (define (build-dup-branch layers)
   (map (lambda (layer)
          (let* ((tags (sort-animstack-tags (extract-animstack-tags layer)))
                 (before-effects (process-effect-tags (list-ref tags 2) #f))
                 (during-effects (process-effect-tags (list-ref tags 3) #f)))
-           (if (is-true? gimp-item-is-group layer)
+           (if (gimp-item-is-group layer)
                (cons (list before-effects during-effects)
-                     (build-dup-branch (vector->list (cadr (gimp-item-get-children layer)))))
+                     (build-dup-branch (vector->list (gimp-item-get-children layer))))
                (cons #f (cons before-effects during-effects)))))
        layers))
 
@@ -937,11 +952,11 @@ where tag might be #f"
    ((dir 1))
    (let* ((group (groupify-layer img layer))
           (contents* (gimp-item-get-children group))
-          (contents (vector->list (cadr contents*)))
+          (contents (vector->list contents*))
           (primary #f)
           (dupes #f)
-          (position (car (gimp-image-get-item-position img group))))
-     (if (= (car contents*) 0) (error "Empty duplicate tree"))
+          (position (gimp-image-get-item-position img group)))
+     (if (= (vector-length contents*) 0) (error "Empty duplicate tree"))
      (if (> dir 0) (set! contents (reverse contents)))
      (set! primary (car contents))
      (set! dupes (cdr contents))
@@ -1222,7 +1237,7 @@ where tag might be #f"
    ((x 0) (y 0))
    (cons
     (lambda (layer target)
-      (let ((offsets (gimp-drawable-offsets layer)))
+      (let ((offsets (gimp-drawable-get-offsets layer)))
         (gimp-layer-set-offsets layer (+ (car offsets) x) (+ (cadr offsets) y))))
     #t)))
 
@@ -1233,19 +1248,19 @@ where tag might be #f"
   (with-params
    (x y wrap)
    (if (not (and wrap (= wrap 0)))
-       (set! wrap TRUE))
+       (set! wrap #t))
    (cons (lambda (layer target)
            (let ((xx x)
                  (yy y)
                  (layers (get-roll-layer-list layer)))
              (if (not x)
-                 (let ((width (car (gimp-drawable-width (car layers)))))
+                 (let ((width (gimp-drawable-get-width (car layers))))
                    (set! xx (random-float width))))
              (if (not y)
-                 (let ((height (car (gimp-drawable-height (car layers)))))
+                 (let ((height (gimp-drawable-get-height (car layers))))
                    (set! yy (random-float height))))
              (for-each (lambda (layer)
-                         (gimp-drawable-offset layer wrap 1 xx yy))
+                         (gimp-drawable-offset layer wrap 1 (list 0 0 0) xx yy))
                        layers)))
          #t)))
 
@@ -1264,19 +1279,19 @@ where tag might be #f"
    "
   (with-params
    ((mode 0))
-   (let* ((image-width (car (gimp-image-width img)))
-          (image-height (car (gimp-image-height img)))
+   (let* ((image-width (gimp-image-get-width img))
+          (image-height (gimp-image-get-height img))
           (ox 0) (oy 0))
      (let ((selection-bounds (gimp-selection-bounds img)))
-       (if (= (car selection-bounds) TRUE)
+       (if (car selection-bounds)
            (begin
              (set! ox (cadr selection-bounds))
              (set! oy (caddr selection-bounds))
              (set! image-width (- (cadddr selection-bounds) ox))
              (set! image-height (- (car (last selection-bounds)) oy)))))
      (cons (lambda (layer target)
-             (let ((layer-width (car (gimp-drawable-width layer)))
-                   (layer-height (car (gimp-drawable-height layer)))
+             (let ((layer-width (gimp-drawable-get-width layer))
+                   (layer-height (gimp-drawable-get-height layer))
                    (minx #f)
                    (maxx #f)
                    (miny #f)
@@ -1339,7 +1354,7 @@ where tag might be #f"
            (if target
                (let* ((motion (animstack-get-motion))
                       (corner? (list-ref motion 4))
-                      (oldname (car (gimp-item-get-name target)))
+                      (oldname (gimp-item-get-name target))
                       (newname (add-frame-delay oldname
                                                 (if corner? corner-delay frame-delay))))
                  (gimp-item-set-name target newname))))
@@ -1375,7 +1390,7 @@ where tag might be #f"
                     (else #f)))
    (cons (lambda (layer target)
            (if target
-               (let* ((oldname (car (gimp-item-get-name target)))
+               (let* ((oldname (gimp-item-get-name target))
                       (newname (add-combine-replace oldname mode)))
                  (gimp-item-set-name target newname))))
          #t)))
@@ -1390,8 +1405,8 @@ where tag might be #f"
    (if (< n 0) (set! n 0))
    (if (not (integer? n)) (set! n (int-round n)))
    (cons (lambda (layer target)
-           (if (is-true? gimp-item-is-text-layer layer)
-               (let* ((text (car (gimp-text-layer-get-text layer)))
+           (if (gimp-item-id-is-text-layer layer)
+               (let* ((text (gimp-text-layer-get-text layer))
                       (tlen (string-length text)))
                  (set! text (if (> tlen n)
                                 (if (> mode 0)
@@ -1405,17 +1420,17 @@ where tag might be #f"
   (with-params
    ((dright 0) (dbottom 0) (dleft 0) (dtop 0))
    (cons (lambda (layer target)
-           (let* ((width (car (gimp-drawable-width layer)))
-                  (height (car (gimp-drawable-height layer)))
-                  (offsets (gimp-drawable-offsets layer))
+           (let* ((width (gimp-drawable-get-width layer))
+                  (height (gimp-drawable-get-height layer))
+                  (offsets (gimp-drawable-get-offsets layer))
                   (ox (car offsets))
                   (oy (cadr offsets))
                   (new-ox ox)
                   (new-oy oy)
                   (new-width width)
                   (new-height height))
-             ;; (if (= width 1) (begin (set! width 0) (gimp-item-set-visible layer TRUE)))
-             ;; (if (= height 1) (begin (set! height 0) (gimp-item-set-visible layer TRUE)))
+             ;; (if (= width 1) (begin (set! width 0) (gimp-item-set-visible layer #t)))
+             ;; (if (= height 1) (begin (set! height 0) (gimp-item-set-visible layer #t)))
              (set! new-width (- new-width dright))
              (set! new-height (- new-height dbottom))
              (if (< dleft new-width)
@@ -1431,10 +1446,10 @@ where tag might be #f"
              ;; because GIMP won't allow 0 width/height layers for some reason...
              (if (= new-width 0)
                  (begin (set! new-width 1)
-                        (gimp-item-set-visible layer FALSE)))
+                        (gimp-item-set-visible layer #f)))
              (if (= new-height 0)
                  (begin (set! new-height 1)
-                        (gimp-item-set-visible layer FALSE)))
+                        (gimp-item-set-visible layer #f)))
              (gimp-layer-resize layer new-width new-height
                                 (- ox new-ox) (- oy new-oy))))
          #f)))
@@ -1444,11 +1459,11 @@ where tag might be #f"
    ((hscale 1) (vscale hscale))
    (cons (lambda (layer target)
            ;;(gimp-context-set-interpolation INTERPOLATION-CUBIC)
-           (let* ((width (car (gimp-drawable-width layer)))
-                  (height (car (gimp-drawable-height layer)))
+           (let* ((width (gimp-drawable-get-width layer))
+                  (height (gimp-drawable-get-height layer))
                   (new-width (max 1 (* width hscale)))
                   (new-height (max 1 (* height vscale))))
-             (gimp-layer-scale layer new-width new-height TRUE)))
+             (gimp-layer-scale layer new-width new-height #t)))
          #f)))
 
 (define (animstack-stretch img params)
@@ -1456,28 +1471,92 @@ where tag might be #f"
    ((dwidth 0) (dheight 0))
    (cons (lambda (layer target)
            ;;(gimp-context-set-interpolation INTERPOLATION-CUBIC)
-           (let* ((width (car (gimp-drawable-width layer)))
-                  (height (car (gimp-drawable-height layer)))
+           (let* ((width (gimp-drawable-get-width layer))
+                  (height (gimp-drawable-get-height layer))
                   (new-width (max 1 (+ width dwidth)))
                   (new-height (max 1 (+ height dheight))))
-             (gimp-layer-scale layer new-width new-height TRUE)))
+             (gimp-layer-scale layer new-width new-height #t)))
          #f)))
 
 (define (animstack-add-margin layer margin)
-  (cond ((is-true? gimp-item-is-group layer)
+  (cond ((gimp-item-is-group layer)
          (vector-for-each
           (lambda (child) (animstack-add-margin child margin))
-          (cadr (gimp-item-get-children layer))))
+          (gimp-item-get-children layer)))
         (else
-         (let ((width (car (gimp-drawable-width layer)))
-               (height (car (gimp-drawable-height layer)))
+         (let ((width (gimp-drawable-get-width layer))
+               (height (gimp-drawable-get-height layer))
                (m2 (* 2 margin)))
            (gimp-layer-resize layer (+ m2 width) (+ m2 height) margin margin)))))
 
+;; GIMP 3 adapters for effect plug-ins removed from the PDB.
+(define (animstack-merge-filter layer name . properties)
+  (apply gimp-drawable-merge-new-filter
+         layer name 0 LAYER-MODE-REPLACE 1.0 properties))
+
+(define (animstack-gaussian-blur layer rx ry)
+  (animstack-merge-filter layer "gegl:gaussian-blur"
+                          "std-dev-x" rx "std-dev-y" ry "filter" "auto"))
+
+(define (animstack-zoom-blur layer radius x y inward)
+  (animstack-merge-filter layer "gegl:motion-blur-zoom"
+                          "center-x" x "center-y" y
+                          "factor" (if inward (/ radius -100.0) (/ radius 100.0))))
+
+(define (plug-in-gauss run-mode img layer rx ry method)
+  (animstack-gaussian-blur layer rx ry))
+
+(define (plug-in-mblur run-mode img layer blur-type radius angle x y)
+  (cond ((= blur-type 0)
+         (animstack-merge-filter layer "gegl:motion-blur-linear"
+                                 "length" radius "angle" angle))
+        ((= blur-type 1)
+         (animstack-merge-filter layer "gegl:motion-blur-circular"
+                                 "center-x" x "center-y" y "angle" angle))
+        (else (animstack-zoom-blur layer radius x y #f))))
+
+(define (plug-in-mblur-inward run-mode img layer blur-type radius angle x y)
+  (animstack-zoom-blur layer radius x y #t))
+
+(define (gimp-invert layer)
+  (animstack-merge-filter layer "gegl:invert-gamma"))
+
+(define (gimp-threshold drawable low high)
+  (animstack-merge-filter drawable "gimp:threshold"
+                          "channel" HISTOGRAM-VALUE
+                          "low" (/ low 255.0) "high" (/ high 255.0)))
+
+(define (gimp-desaturate-full layer mode)
+  (animstack-merge-filter layer "gimp:desaturate"
+                          "mode" (cond ((= mode 0) DESATURATE-LIGHTNESS)
+                                       ((= mode 1) DESATURATE-LUMA)
+                                       (else DESATURATE-AVERAGE))))
+
+(define (animstack-autocrop-layer img layer)
+  (if (gimp-item-is-group layer)
+      (vector-for-each
+       (lambda (child) (animstack-autocrop-layer img child))
+       (gimp-item-get-children layer))
+      (let* ((bounds (gimp-drawable-mask-bounds layer))
+             (x1 (cadr bounds))
+             (y1 (caddr bounds))
+             (x2 (cadddr bounds))
+             (y2 (car (last bounds)))
+             (new-width (- x2 x1))
+             (new-height (- y2 y1)))
+        (if (and (> new-width 0) (> new-height 0)
+                 (or (> x1 0) (> y1 0)
+                     (< x2 (gimp-drawable-get-width layer))
+                     (< y2 (gimp-drawable-get-height layer))))
+            (gimp-layer-resize layer new-width new-height (- x1) (- y1))))))
+
+(define (plug-in-autocrop-layer run-mode img layer)
+  (animstack-autocrop-layer img layer))
+
 (define (autocrop-layer-transparent img layer margin)
   "Only remove transparent borders from layer"
-  (gimp-image-set-active-layer img layer)
-  (if (not (is-true? gimp-item-is-group layer))
+  (gimp-image-set-selected-layers img (vector layer))
+  (if (not (gimp-item-is-group layer))
       (gimp-layer-add-alpha layer))
   ;;add 1px transparent border
   (animstack-add-margin layer 1)
@@ -1503,14 +1582,14 @@ where tag might be #f"
             (set! fn
                   (fn (lambda (layer)
                         (gimp-item-transform-rotate-simple
-                         layer (- (/ angle 90) 1) TRUE 0 0)))))
+                         layer (- (/ angle 90) 1) #t 0 0)))))
            (else
             (set! angle (/ (* *pi* angle) 180))
             (set! fn
                   (fn (lambda (layer)
                         ;;(gimp-context-set-interpolation INTERPOLATION-CUBIC)
                         (gimp-context-set-transform-direction 0)
-                        (gimp-item-transform-rotate layer angle TRUE 0 0))))))
+                        (gimp-item-transform-rotate layer angle #t 0 0))))))
      (cons (lambda (layer target)
              (if (not nocrop) (autocrop-layer-transparent img layer 0))
              (fn layer)) #t))))
@@ -1531,8 +1610,8 @@ where tag might be #f"
          #t)))
 
 (define (duplicate-target-frame img target dir ipos)
-  (let* ((new (car (gimp-layer-copy target FALSE)))
-         (pos (or ipos (car (gimp-image-get-item-position img target)))))
+  (let* ((new (gimp-layer-copy target))
+         (pos (or ipos (gimp-image-get-item-position img target))))
     (if (and (not ipos) (<= dir 0)) (set! pos (+ pos 1)))
     (gimp-image-insert-layer img new 0 pos)
     new))
@@ -1557,11 +1636,11 @@ where tag might be #f"
             (let ((source (get-layer-in-group target (int-round from))))
               (gimp-image-select-item img CHANNEL-OP-REPLACE source)))))
      (cons (lambda (layer target)
-             (cond ((is-true? gimp-item-is-group layer)) ;; Layer groups do not support masks
-                   (else (if (>= (car (gimp-layer-get-mask layer)) 0)
+             (cond ((gimp-item-is-group layer)) ;; Layer groups do not support masks
+                   (else (if (layer-has-mask? layer)
                              (gimp-layer-remove-mask layer MASK-DISCARD)) ;; option to MASK-APPLY?
                          (if from (mask-from layer target from))
-                         (let ((mask (car (gimp-layer-create-mask layer ADD-SELECTION-MASK))))
+                         (let ((mask (gimp-layer-create-mask layer ADD-MASK-SELECTION)))
                            (gimp-layer-add-mask layer mask))
                          (if from (animstack-restore-selection img)))))
            #f))))
@@ -1604,8 +1683,8 @@ where tag might be #f"
    (let ((zoomfn (if (< r 0) plug-in-mblur-inward plug-in-mblur)))
      (cons (lambda (layer target)
              (if (not (= r 0))
-                 (let* ((width (car (gimp-drawable-width layer)))
-                        (height (car (gimp-drawable-height layer)))
+                 (let* ((width (gimp-drawable-get-width layer))
+                        (height (gimp-drawable-get-height layer))
                         (x (* cx width))
                         (y (* cy height)))
                    (zoomfn 1 img layer 2 (abs r) 0 x y))))
@@ -1617,8 +1696,8 @@ where tag might be #f"
    ((angle 0) (cx 0.5) (cy 0.5))
    (cons (lambda (layer target)
            (if (not (= angle 0))
-               (let* ((width (car (gimp-drawable-width layer)))
-                      (height (car (gimp-drawable-height layer)))
+               (let* ((width (gimp-drawable-get-width layer))
+                      (height (gimp-drawable-get-height layer))
                       (x (* cx width))
                       (y (* cy height)))
                  (plug-in-mblur 1 img layer 1 0 (angle-constraint angle) x y))))
@@ -1642,8 +1721,8 @@ where tag might be #f"
              (let* ((motion (animstack-get-motion))
                     (dx (car motion))
                     (dy (cadr motion))
-                    (width (car (gimp-drawable-width layer)))
-                    (height (car (gimp-drawable-height layer)))
+                    (width (gimp-drawable-get-width layer))
+                    (height (gimp-drawable-get-height layer))
                     (mb (car (animstack-mb img (list (* kl dx width) (* kl dy height)))))
                     (zx (- (caddr motion)))
                     (zy (- (cadddr motion)))
@@ -1702,11 +1781,11 @@ where tag might be #f"
          (set! r (min (max (or r 0) 0) 255))
          (set! g (min (max (or g 0) 0) 255))
          (set! b (min (max (or b 0) 0) 255))
-         (gimp-context-set-gradient "FG to BG (RGB)") ;; is this translated? i hope not!
+         (gimp-context-set-gradient-fg-bg-rgb) ;; is this translated? i hope not!
          (gimp-context-set-foreground (list r g b))
          (gimp-context-set-background (list 255 255 255))))
    (cons (lambda (layer target)
-           (plug-in-gradmap 1 img layer))
+           (plug-in-gradmap #:run-mode RUN-NONINTERACTIVE #:image img #:drawables (vector layer)))
          #f)))
 
 
@@ -1892,13 +1971,13 @@ where tag might be #f"
 
 (define (process-multiply-tag img layer tag)
   (let* ((tag-name (car tag))
-         (layer-name (strip-tags (car (gimp-item-get-name layer)) is-multiply-tag?))
+         (layer-name (strip-tags (gimp-item-get-name layer) is-multiply-tag?))
          (num (string2number (substring tag-name 1 (string-length tag-name))))
-         (pos (car (gimp-image-get-item-position img layer)))
+         (pos (gimp-image-get-item-position img layer))
          (first-new-layer #f))
     (do ((i 0 (+ i 1)))
         ((>= i num))
-      (let ((new (car (gimp-layer-copy layer FALSE))))
+      (let ((new (gimp-layer-copy layer)))
         (gimp-item-set-name new layer-name)
         (gimp-image-insert-layer img new 0 pos)
         (if (= i 0) (set! first-new-layer new))))
@@ -1936,11 +2015,11 @@ where tag might be #f"
 (define (animstack-process-all-layers img)
   (srand (realtime))
   (gimp-image-undo-group-start img)
-  (let ((layers (cadr (gimp-image-get-layers img))))
+  (let ((layers (gimp-image-get-layers img)))
     ;; make everylayer visible. this is because it might be extremely
     ;; annoying to make them visible again after everything is jumbled up
     (vector-for-each
-     (lambda (layer) (gimp-item-set-visible layer TRUE))
+     (lambda (layer) (gimp-item-set-visible layer #t))
      layers)
     ;; preprocessing: find multiply tags and label tags and execute them
     (animstack-reset-labels)
@@ -1949,7 +2028,7 @@ where tag might be #f"
        (let ((tags (extract-animstack-tags layer is-multiply-tag?))
              (labeltags (extract-animstack-tags layer is-label-tag?)))
          (if (pair? labeltags)
-             (gimp-item-set-name layer (strip-tags (car (gimp-item-get-name layer)) is-label-tag?)))
+             (gimp-item-set-name layer (strip-tags (gimp-item-get-name layer) is-label-tag?)))
          (if (pair? tags)
              (let ((newlayer (process-multiply-tag img layer (car tags))))
                (set! layer newlayer)))
@@ -1957,7 +2036,7 @@ where tag might be #f"
      layers))
   ;; now the main part
   (gimp-context-push)
-  (let ((layers (cadr (gimp-image-get-layers img))))
+  (let ((layers (gimp-image-get-layers img)))
     (vector-for-each
      (lambda (layer) (animstack-process-layer img layer #f))
      layers))
@@ -1965,9 +2044,11 @@ where tag might be #f"
   (gimp-image-undo-group-end img)
   (gimp-displays-flush))
 
-(define script-fu-animstack-process-all animstack-process-all-layers)
+(define (script-fu-animstack-process-all img drawables)
+  (script-fu-use-v3)
+  (animstack-process-all-layers img))
 
-(script-fu-register
+(script-fu-register-filter
  "script-fu-animstack-process-all"
  "Process AnimStack tags"
  "Process all AnimStack tags"
@@ -1975,68 +2056,71 @@ where tag might be #f"
  "Copyright 2012-2016"
  "April 13, 2016"
  "RGB RGBA GRAY GRAYA" ;; no layer groups in indexed :(
- SF-IMAGE     "Image to use"       0
- )
+ SF-ONE-OR-MORE-DRAWABLE)
 
 (script-fu-menu-register "script-fu-animstack-process-all" "<Image>/Filters/Animation")
 
 ;; Layer group helpers (release as a separate script maybe?)
+;; These commands use the drawable selection supplied by Script-Fu.
 
 (define (walk-layers-recursive img test fn)
-  (let loop ((layers (cadr (gimp-image-get-layers img))))
+  (let loop ((layers (gimp-image-get-layers img)))
     (vector-for-each
      (lambda (layer)
        (cond ((test layer) (fn layer))
-             ((is-true? gimp-item-is-group layer)
-              (loop (cadr (gimp-item-get-children layer))))))
+             ((gimp-item-is-group layer)
+              (loop (gimp-item-get-children layer)))))
      layers)))
 
 (define (insert-layer-above-selected img layer)
-  (let ((al (car (gimp-image-get-active-layer img))))
-    (if (or (= al -1) (not (is-true? gimp-item-is-group al)))
+  (let ((selected (gimp-image-get-selected-layers img)))
+    (if (= (vector-length selected) 0)
         (gimp-image-insert-layer img layer 0 -1)
-        (let ((pos (car (gimp-image-get-item-position img al)))
-              (parent (car (gimp-item-get-parent al))))
-          (gimp-image-insert-layer img layer parent pos)))))
+        (let* ((al (vector-ref selected 0))
+               (pos (gimp-image-get-item-position img al))
+               (parent (gimp-item-get-parent al)))
+          (if (gimp-item-is-group al)
+              (gimp-image-insert-layer img layer parent pos)
+              (gimp-image-insert-layer img layer 0 -1))))))
 
-(define (script-fu-pack-linked-layers img drw)
+(define (script-fu-pack-linked-layers img drawables)
+  (script-fu-use-v3)
   (gimp-image-undo-group-start img)
-  (let ((group (car (gimp-layer-group-new img)))
+  (let ((group (gimp-group-layer-new img "Selected layers"))
         (pos 0))
     (insert-layer-above-selected img group)
-    (walk-layers-recursive
-     img (lambda (layer) (is-true? gimp-item-get-linked layer))
+    (vector-for-each
      (lambda (layer)
-       (catch #f ;;prevent crash on reordering layer group into one of its children
-              (begin
-                (gimp-image-reorder-item img layer group pos)
-                (set! pos (+ pos 1))
-                (gimp-item-set-linked layer FALSE))))))
+       (catch #f
+         (begin
+           (gimp-image-reorder-item img layer group pos)
+           (set! pos (+ pos 1)))))
+     drawables))
   (gimp-image-undo-group-end img)
   (gimp-displays-flush))
 
-(define (script-fu-copy-linked-layers img drw)
+(define (script-fu-copy-linked-layers img drawables)
+  (script-fu-use-v3)
   (gimp-image-undo-group-start img)
-  (let ((group (car (gimp-layer-group-new img)))
+  (let ((group (gimp-group-layer-new img "Selected layers"))
         (pos 0))
     (insert-layer-above-selected img group)
-    (walk-layers-recursive
-     img (lambda (layer) (is-true? gimp-item-get-linked layer))
+    (vector-for-each
      (lambda (layer)
-       (gimp-item-set-linked layer FALSE)
-       (let ((new (car (gimp-layer-copy layer FALSE))))
+       (let ((new (gimp-layer-copy layer)))
          (gimp-image-insert-layer img new group pos)
-         (set! pos (+ pos 1))))))
+         (set! pos (+ pos 1))))
+     drawables))
   (gimp-image-undo-group-end img)
   (gimp-displays-flush))
 
-(define (script-fu-unpack-layer-group img group)
-  (if (is-true? gimp-item-is-group group)
+(define (animstack-unpack-layer-group img group)
+  (if (gimp-item-is-group group)
       (begin
         (gimp-image-undo-group-start img)
-        (let ((layers (cadr (gimp-item-get-children group)))
-              (parent (car (gimp-item-get-parent group)))
-              (pos (car (gimp-image-get-item-position img group))))
+        (let ((layers (gimp-item-get-children group))
+              (parent (gimp-item-get-parent group))
+              (pos (gimp-image-get-item-position img group)))
           (if (< parent 0) (set! parent 0))
           (vector-for-each
            (lambda (layer)
@@ -2047,53 +2131,50 @@ where tag might be #f"
         (gimp-image-undo-group-end img)
         (gimp-displays-flush))))
 
-(script-fu-register
+(define (script-fu-unpack-layer-group img drawables)
+  (script-fu-use-v3)
+  (if (> (vector-length drawables) 0)
+      (animstack-unpack-layer-group img (vector-ref drawables 0))))
+
+(script-fu-register-filter
  "script-fu-pack-linked-layers"
- "Pack Linked Layers"
- "Put all linked layers in a new layer group"
+ "Pack Selected Layers"
+ "Put all selected layers in a new layer group"
  "Timofei Shatrov"
  "Copyright 2012"
- "June 27, 2012"
+ "2012"
  "RGB RGBA GRAY GRAYA"
- SF-IMAGE     "Image to use"       0
- SF-DRAWABLE  "Current layer"      0
- )
+ SF-ONE-OR-MORE-DRAWABLE)
 
-(script-fu-register
+(script-fu-register-filter
  "script-fu-copy-linked-layers"
- "Copy Linked Layers"
- "Put duplicates of all linked layers in a new layer group"
+ "Copy Selected Layers"
+ "Put duplicates of all selected layers in a new layer group"
  "Timofei Shatrov"
  "Copyright 2012"
- "June 29, 2012"
+ "2012"
  "RGB RGBA GRAY GRAYA"
- SF-IMAGE     "Image to use"       0
- SF-DRAWABLE  "Current layer"      0
- )
+ SF-ONE-OR-MORE-DRAWABLE)
 
-(script-fu-register
+(script-fu-register-filter
  "script-fu-unpack-layer-group"
  "Unpack Layer Group"
  "Put all layers in a layer group outside of that group"
  "Timofei Shatrov"
  "Copyright 2012"
- "June 27, 2012"
+ "2012"
  "RGB RGBA GRAY GRAYA"
- SF-IMAGE     "Image to use"       0
- SF-DRAWABLE  "Current layer"      0
- )
+ SF-ONE-DRAWABLE)
 
 (script-fu-menu-register "script-fu-pack-linked-layers" "<Image>/Layer/Group")
-
 (script-fu-menu-register "script-fu-copy-linked-layers" "<Image>/Layer/Group")
-
 (script-fu-menu-register "script-fu-unpack-layer-group" "<Image>/Layer/Group")
 
 ;; Reverse/Mirror
 
 (define (animstack-swap-layers img layer1 layer2 parent)
-  (let* ((pos1 (car (gimp-image-get-item-position img layer1)))
-         (pos2 (car (gimp-image-get-item-position img layer2))))
+  (let* ((pos1 (gimp-image-get-item-position img layer1))
+         (pos2 (gimp-image-get-item-position img layer2)))
     (gimp-image-reorder-item img layer1 parent pos2)
     (gimp-image-reorder-item img layer2 parent pos1)))
 
@@ -2102,7 +2183,7 @@ where tag might be #f"
     (vector-for-each-i
      (if copy?
          (lambda (layer i)
-           (let ((new (car (gimp-layer-copy layer FALSE))))
+           (let ((new (gimp-layer-copy layer)))
              (gimp-image-insert-layer img new parent 0)))
          (lambda (layer i)
            (if (< (* 2 i) (- len 1))
@@ -2121,15 +2202,15 @@ where tag might be #f"
            layers)
           (animstack-reverse-layers img parent middle #t)))))
 
-(define (script-fu-reverse-mirror-layers img drw mode ignore-tagged)
-  (let ((parent (car (gimp-item-get-parent drw)))
+(define (animstack-reverse-mirror-layers img drw mode ignore-tagged)
+  (let ((parent (gimp-item-get-parent drw))
         (layers #f))
     (cond ((= parent -1)
            (set! parent 0)
-           (set! layers (cadr (gimp-image-get-layers img))))
+           (set! layers (gimp-image-get-layers img)))
           (else
-           (set! layers (cadr (gimp-item-get-children parent)))))
-    (if (= ignore-tagged TRUE)
+           (set! layers (gimp-item-get-children parent))))
+    (if ignore-tagged
         (set! layers (list->vector
                       (map-filter (lambda (x) x) (vector->list layers)
                                   is-untagged?))))
@@ -2138,18 +2219,22 @@ where tag might be #f"
           ((= mode 1) (animstack-mirror-layers img parent layers)))
     (gimp-image-undo-group-end img)))
 
-(script-fu-register
+(define (script-fu-reverse-mirror-layers img drawables mode ignore-tagged)
+  (script-fu-use-v3)
+  (if (> (vector-length drawables) 0)
+      (animstack-reverse-mirror-layers img (vector-ref drawables 0)
+                                       mode ignore-tagged)))
+
+(script-fu-register-filter
  "script-fu-reverse-mirror-layers"
  "Reverse/Mirror layers..."
  "Reverse or mirror layers at the same level as selected layer"
  "Timofei Shatrov"
  "Copyright 2012"
- "October 11, 2012"
- ""
- SF-IMAGE     "Image to use"       0
- SF-DRAWABLE  "Current layer"      0
+ "2012"
+ "RGB RGBA GRAY GRAYA"
+ SF-ONE-DRAWABLE
  SF-OPTION "Operation" '("Reverse" "Mirror")
- SF-TOGGLE "Ignore tagged layers" 0
- )
+ SF-TOGGLE "Ignore tagged layers" #f)
 
 (script-fu-menu-register "script-fu-reverse-mirror-layers" "<Image>/Image")

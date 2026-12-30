@@ -1,5 +1,5 @@
 ;;; LayerScript - persistent layer effects for GIMP
-;;; v. 0.1
+;;; v. 0.3 - GIMP 3 Script-Fu v3 dialect
 
 (define lscr (make-environment
 
@@ -26,9 +26,8 @@ exception as of GIMP 2.8. Returns #f if not a number."
       ((= i len))
     (fn (vector-ref vec i) i)))
 
-(define (is-true? fn item)
-  ;; does fn return '(TRUE) ?
-  (= (car (fn item)) TRUE))
+(define (selection-exists? img)
+  (not (gimp-selection-is-empty img)))
 
 (define (int-round x)
   (inexact->exact (round x)))
@@ -60,27 +59,27 @@ exception as of GIMP 2.8. Returns #f if not a number."
     (and (< -1 n len) (list-ref lst n))))
 
 (define (get-layer-type img)
-  (let ((base-type (car (gimp-image-base-type img))))
+  (let ((base-type (gimp-image-get-base-type img)))
     (case base-type
       ((0) 1)
       ((1) 3))))
 
 (define (make-image-sized-layer img name)
-  (car (gimp-layer-new img
-                       (car (gimp-image-width img))
-                       (car (gimp-image-height img))
-                       (get-layer-type img)
-                       name 100 0)))
+  (gimp-layer-new img name
+                  (gimp-image-get-width img)
+                  (gimp-image-get-height img)
+                  (get-layer-type img)
+                  100 LAYER-MODE-NORMAL))
 
 (define (walk-layers-recursive-full img test fn)
   "different from walk-layers-recursive from animstack.scm in that it
 recurses down a layer group even if it passes the test"
-  (let loop ((layers (cadr (gimp-image-get-layers img))))
+  (let loop ((layers (gimp-image-get-layers img)))
     (vector-for-each
      (lambda (layer)
        (if (or (not test) (test layer)) (fn layer))
-       (if (is-true? gimp-item-is-group layer)
-           (loop (cadr (gimp-item-get-children layer)))))
+       (if (gimp-item-is-group layer)
+           (loop (gimp-item-get-children layer))))
      layers)))
 
 (define save-selection #f)
@@ -91,8 +90,8 @@ recurses down a layer group even if it passes the test"
   (set! save-selection
         (lambda (img)
           (let ((sel-new #f))
-            (if (is-true? gimp-selection-bounds img)
-                (set! sel-new (car (gimp-selection-save img))))
+            (if (selection-exists? img)
+                (set! sel-new (gimp-selection-save img)))
             (set! sel (cons sel-new sel)))))
 
   (set! rollback-selection
@@ -100,7 +99,7 @@ recurses down a layer group even if it passes the test"
           (if (pair? sel)
               (let ((s (car sel)))
                 (if s
-                    (gimp-selection-load s)
+                    (gimp-image-select-item img CHANNEL-OP-REPLACE s)
                     (gimp-selection-none img))))))
 
   (set! restore-selection
@@ -110,7 +109,7 @@ recurses down a layer group even if it passes the test"
                 (set! sel (cdr sel))
                 (if s
                     (begin
-                      (gimp-selection-load s)
+                      (gimp-image-select-item img CHANNEL-OP-REPLACE s)
                       (gimp-image-remove-channel img s))
                     (gimp-selection-none img))))))
   )
@@ -120,6 +119,13 @@ recurses down a layer group even if it passes the test"
     (for-each
      (lambda (fn) (apply fn args))
      fns)))
+
+;; it seems this was deprecated
+(macro (prog1 form)
+  (let ((res (gensym)))
+    `(let ((,res ,(cadr form)))
+       ,@(cddr form)
+       ,res)))
 
 ;; end library
 
@@ -133,7 +139,7 @@ recurses down a layer group even if it passes the test"
         (cons #f (string-length string)))))
 
 (define (extract-layerscript-tags layer . params)
-  (let loop ((layer-name-list (string->list (car (gimp-item-get-name layer)))))
+  (let loop ((layer-name-list (string->list (gimp-item-get-name layer))))
     (let ((tagtail (memv #\{ layer-name-list)))
       (if tagtail
           (let* ((parsed (parse-layerscript-tag (list->string tagtail)))
@@ -150,7 +156,7 @@ recurses down a layer group even if it passes the test"
 ;; gimp-image-get-layer-by-tattoo
 
 ;; parasites documentation: http://www.mail-archive.com/gimp-user%40lists.xcf.berkeley.edu/msg20099.html
-;; ("parasite-name" 3 "parasite-value") 
+;; ("parasite-name" 3 "parasite-value")
 
 ;; lscrtag-1 : "tattoo1.1 tattoo1.2 ..."
 ;; lscrtag-2 : "tattoo2.1 tattoo2.2 ..."
@@ -159,45 +165,45 @@ recurses down a layer group even if it passes the test"
 
 (define *parasite-prefix* "lscrtag")
 
-(define *layerscript-layer-name-prefix* "LayerScript layer") 
+(define *layerscript-layer-name-prefix* "LayerScript layer")
 
-(define (get-parasite item string)
+(define (get-parasite item name)
   "returns #f when not found"
-  (let ((plist (cadr (gimp-item-get-parasite-list item))))
-    (and (member string plist)
-         (car (gimp-item-get-parasite item string)))))
+  (let ((plist (gimp-item-get-parasite-list item)))
+    (and (member name plist)
+         (gimp-item-get-parasite item name))))
 
 (define (set-parasite item name value)
   (gimp-item-attach-parasite item (list name 3 value)))
 
 (define (remove-parasite item name)
-  (let ((plist (cadr (gimp-item-get-parasite-list item))))
-    (and (member string plist)
-         (gimp-item-detach-parasite item string))))
+  (let ((plist (gimp-item-get-parasite-list item)))
+    (and (member name plist)
+         (gimp-item-detach-parasite item name))))
 
 (define (get-layer-by-tattoo img tat)
   (and tat
        (string2number tat)
-       (let ((layer (car (gimp-image-get-layer-by-tattoo img (string2number tat)))))
-         (and (not (= layer -1)) layer))))
+       (let ((layer (gimp-image-get-layer-by-tattoo img (string2number tat))))
+         (and layer (not (= layer -1)) layer))))
 
 (define (layerscript-layer-name srctat tag-index layer-index)
   (string-append *layerscript-layer-name-prefix*
                  " #" (number->string srctat)
                  "." (number->string tag-index)
                  "." (number->string layer-index)))
-  
+
 (define (make-layerscript-layer img pos-layer lname tat)
   (let ((layer (make-image-sized-layer img lname))
-        (parent (car (gimp-item-get-parent pos-layer)))
-        (pos (+ (car (gimp-image-get-item-position img pos-layer)) 1)))
+        (parent (gimp-item-get-parent pos-layer))
+        (pos (+ (gimp-image-get-item-position img pos-layer) 1)))
     (if (< parent 0) (set! parent 0))
     (gimp-image-insert-layer img layer parent pos)
     (if tat (gimp-item-set-tattoo layer (string2number tat)))
     layer))
 
 (define (get-linked-layer img source-layer pos-layer tag-index layer-index)
-  (let* ((lname (layerscript-layer-name (car (gimp-item-get-tattoo source-layer))
+  (let* ((lname (layerscript-layer-name (gimp-item-get-tattoo source-layer)
                                         tag-index layer-index))
          (pname (string-append *parasite-prefix* "-" (number->string tag-index)))
          (par (get-parasite source-layer pname)))
@@ -207,19 +213,19 @@ recurses down a layer group even if it passes the test"
                (prev-tat (list-get tattoo-list (- layer-index 1)))
                (cur-layer (get-layer-by-tattoo img cur-tat))
                (prev-layer (get-layer-by-tattoo img prev-tat)))
-          (if cur-layer 
+          (if cur-layer
               (cons cur-layer #f)
               (begin
                 (if prev-layer (set! pos-layer prev-layer))
                 (let* ((layer (make-layerscript-layer img pos-layer lname cur-tat))
-                       (new-tat (number->string (car (gimp-item-get-tattoo layer)))))
+                       (new-tat (number->string (gimp-item-get-tattoo layer))))
                   (if cur-tat
                       (set-car! (list-tail tattoo-list layer-index) new-tat)
                       (set! tattoo-list (append tattoo-list (list new-tat))))
                   (set-parasite source-layer pname (string-join tattoo-list " "))
                   (cons layer #t)))))
         (let* ((layer (make-layerscript-layer img pos-layer lname #f))
-               (new-tat (number->string (car (gimp-item-get-tattoo layer)))))
+               (new-tat (number->string (gimp-item-get-tattoo layer))))
           (set-parasite source-layer pname new-tat)
           (cons layer #t)))))
 
@@ -234,12 +240,14 @@ recurses down a layer group even if it passes the test"
          (par (get-parasite layer pname)))
     (if par
         (color-parser (caddr par))
-        (let* ((fg (car (gimp-context-get-foreground))))
+        (let* ((fg (gimp-context-get-foreground)))
           (set-parasite layer pname (color2string fg))
           fg))))
 
-(define (layerscript-modify-color-register img layer n color remove)
-  (let ((pname (string-append *parasite-color-prefix* "-" (number->string n))))
+(define (layerscript-modify-color-register img drawables n color remove)
+  (script-fu-use-v3)
+  (let ((layer (vector-ref drawables 0))
+        (pname (string-append *parasite-color-prefix* "-" (number->string n))))
     (if (= remove TRUE)
         (remove-parasite layer pname)
         (set-parasite layer pname (color2string color)))))
@@ -285,7 +293,7 @@ recurses down a layer group even if it passes the test"
 
 (define (color-parser s)
   (case (string-ref s 0)
-    ((#\#) 
+    ((#\#)
      (and (= (string-length s) 7)
           (hex2rgb s)))
     ((#\()
@@ -299,7 +307,7 @@ recurses down a layer group even if it passes the test"
     (else (pint-parser s))))
 
 (define *layerscript-selmode-assoc*
-  '(("+" 0) ("add" 0) 
+  '(("+" 0) ("add" 0)
     ("-" 1) ("subtract" 1)
     ("=" 2) ("replace" 2)
     ("^" 3) ("x" 3) ("intersect" 3)))
@@ -328,8 +336,8 @@ recurses down a layer group even if it passes the test"
 
 (define (process-param-list param-list unparsed)
   (let ((count 0))
-    (map 
-     (lambda (param-def) 
+    (map
+     (lambda (param-def)
        (prog1
         (let ((pdef-parser (cons param-def 'int)))
           (if (pair? param-def)
@@ -339,7 +347,7 @@ recurses down a layer group even if it passes the test"
           (if unparsed
               `(,(add-unparsed-sigil (car pdef-parser)) (vector-ref pv ,count))
               (if (and (pair? param-def) (pair? (cdr param-def)))
-                  `(,(car pdef-parser) 
+                  `(,(car pdef-parser)
                     (or (parse-param (vector-ref pv ,count) ',(cdr pdef-parser))
                         (begin ,@(cdr param-def))))
                   `(,(car pdef-parser)
@@ -348,7 +356,7 @@ recurses down a layer group even if it passes the test"
      param-list)))
 
 ;; (with-params (x y z) ....)
-;; 1. param 2. (param default) 3. ((param type)) 4. ((param type) default)   
+;; 1. param 2. (param default) 3. ((param type)) 4. ((param type) default)
 (macro (with-params form)
   (let ((param-list (cadr form))
         (body (cddr form)))
@@ -368,11 +376,11 @@ recurses down a layer group even if it passes the test"
 ;; selection actions
 
 (define (layerscript-alpha img params)
-  (with-params 
+  (with-params
    (((mode selmode) 2))
    (lambda (source target opts)
      (gimp-image-select-item img mode source))))
-  
+
 (define (layerscript-all img params)
   (lambda (source target opts)
     (gimp-selection-all img)))
@@ -410,22 +418,22 @@ recurses down a layer group even if it passes the test"
      (fn img target x y))))
 
 (define (layerscript-move-selection img params)
-  (layerscript-move-core 
+  (layerscript-move-core
    img params
    (lambda (img target x y)
-     (gimp-selection-translate img x y))))  
+     (gimp-selection-translate img x y))))
 
 (define (select-rectangle img op x y width height)
-  (gimp-context-set-feather FALSE)
+  (gimp-context-set-feather #f)
   (gimp-image-select-rectangle img op x y width height))
 
 (define (layerscript-lbox img params)
   (with-params
    (((mode selmode) 2))
    (lambda (source target opts)
-     (let ((xy (gimp-drawable-offsets source))
-           (width (car (gimp-drawable-width source)))
-           (height (car (gimp-drawable-height source))))
+     (let ((xy (gimp-drawable-get-offsets source))
+           (width (gimp-drawable-get-width source))
+           (height (gimp-drawable-get-height source)))
        (select-rectangle img mode (car xy) (cadr xy) width height)))))
 
 (define (layerscript-sbox img params)
@@ -433,7 +441,7 @@ recurses down a layer group even if it passes the test"
    (((mode selmode) 2))
    (lambda (source target opts)
      (let ((bounds (gimp-selection-bounds img)))
-       (if (= (car bounds) TRUE)
+       (if (car bounds)
            (let* ((x (cadr bounds))
                   (y (caddr bounds))
                   (width (- (list-ref bounds 3) x))
@@ -444,8 +452,11 @@ recurses down a layer group even if it passes the test"
 ;; abox (alpha bounding box)
 
 (define (fade-selection img level)
-  (let ((sel (car (gimp-image-get-selection img))))
-    (gimp-levels sel 0 0 255 1 0 level)))
+  (let ((sel (gimp-image-get-selection img)))
+    (gimp-drawable-merge-new-filter
+     sel "gegl:levels" 0 LAYER-MODE-REPLACE 1.0
+     "in-low" 0.0 "in-high" 1.0
+     "out-low" 0.0 "out-high" (/ level 255))))
 
 (define (layerscript-fade img params)
   (with-params
@@ -453,7 +464,7 @@ recurses down a layer group even if it passes the test"
    (if (> level 255) (set! level 255))
    (lambda (source target opts)
      (if (or (= check-selection 0)
-             (is-true? gimp-selection-bounds img))
+             (selection-exists? img))
          (fade-selection img level)))))
 
 ;; editing actions
@@ -464,23 +475,26 @@ recurses down a layer group even if it passes the test"
    (lambda (source target opts)
      (save-selection img)
      (if (and (or (= check-selection 0)
-                  (is-true? gimp-selection-bounds img))
-               (is-true? gimp-edit-copy source))
-         (let ((fl (car (gimp-edit-paste target FALSE))))
-           (gimp-floating-sel-anchor fl)))
+                  (selection-exists? img))
+              (gimp-edit-copy (vector source)))
+         (let* ((pasted (gimp-edit-paste target #f))
+                (num-pasted (vector-length pasted)))
+           (if (> num-pasted 0)
+               (gimp-floating-sel-anchor
+                (vector-ref pasted (- num-pasted 1))))))
      (restore-selection img))))
 
 (define (layerscript-fill img params)
   (with-params
    (((color color) 0) (check-selection 0))
    (lambda (source target opts)
-     (let ((c (if (pair? color) color 
+     (let ((c (if (pair? color) color
                   (get-color-from-register (caddr opts) color))))
        (when (or (= check-selection 0)
-                 (is-true? gimp-selection-bounds img))
+                 (selection-exists? img))
              (gimp-context-push)
              (gimp-context-set-foreground c)
-             (gimp-edit-fill target 0)
+             (gimp-drawable-edit-fill target FILL-FOREGROUND)
              (gimp-context-pop))))))
 
 (define (layerscript-clear img params)
@@ -488,8 +502,8 @@ recurses down a layer group even if it passes the test"
    ((check-selection 0))
    (lambda (source target opts)
      (if (or (= check-selection 0)
-               (is-true? gimp-selection-bounds img))
-         (gimp-edit-clear target)))))
+               (selection-exists? img))
+         (gimp-drawable-edit-clear target)))))
 
 (define (layerscript-blurshape img params)
   (with-params
@@ -501,21 +515,21 @@ recurses down a layer group even if it passes the test"
            (k init)
            (i 0))
        (gimp-context-set-foreground curcolor)
-       (while 
+       (while
         (< i size)
         (cond ((> k 0) (gimp-selection-grow img k))
               ((< k 0) (gimp-selection-shrink img (abs k))))
-        
-        (if (is-true? gimp-selection-bounds img)
+
+        (if (selection-exists? img)
             (cond ((= invert 0)
                    (fade-selection img (* (/ 1 (- size i)) 255))
-                   (gimp-edit-fill target 0))
+                   (gimp-drawable-edit-fill target FILL-FOREGROUND))
                   ((= i 0)
                    (fade-selection img (* (/ (- size 1) size) 255))
-                   (gimp-edit-fill target 0))
+                   (gimp-drawable-edit-fill target FILL-FOREGROUND))
                   (else
                    (fade-selection img (* (/ 1 (- size i)) 255))
-                   (gimp-edit-clear target))))
+                   (gimp-drawable-edit-clear target))))
 
         (rollback-selection img)
         (set! k (- k 1))
@@ -526,7 +540,7 @@ recurses down a layer group even if it passes the test"
 
 (define (layerscript-dropshadow img params)
   (with-params
-   (((color color) '(0 0 0)) ((opacity float) 75) ((size pint) 5) 
+   (((color color) '(0 0 0)) ((opacity float) 75) ((size pint) 5)
     ((offset-angle float) 120) ((offset-distance float) 5))
    (let* ((f1 (layerscript-alpha img '()))
           (f2 (layerscript-move-selection img (make-plist offset-distance #f offset-angle)))
@@ -558,10 +572,10 @@ recurses down a layer group even if it passes the test"
 
 (define (layerscript-move-layer img params)
   ;; TODO: ensure idempotency
-  (layerscript-move-core 
+  (layerscript-move-core
    img params
    (lambda (img target x y)
-     (gimp-layer-translate target x y))))
+     (gimp-item-transform-translate target x y))))
 
 (define (layerscript-move-layer-reset img params)
   (lambda (target)
@@ -582,7 +596,7 @@ recurses down a layer group even if it passes the test"
    (lambda (source target opts)
      (set-car! (cdr opts) (if src src (+ (car opts) 1)))
      (set-car! opts (+ (car opts) 1)))))
-         
+
 (define (layerscript-prev img params)
   (with-params
    (((src pint)))
@@ -613,7 +627,7 @@ recurses down a layer group even if it passes the test"
     ("blurshape" ,layerscript-blurshape)
     ("dropshadow" ,layerscript-dropshadow)
     ("gff" ,layerscript-grow-feather-fill)
-    
+
     ("opacity" ,layerscript-opacity)
     ("move" ,layerscript-move-layer)
 
@@ -642,7 +656,7 @@ recurses down a layer group even if it passes the test"
        (lambda (reset)
          (reset layer))
        (cdr resets)))
-  (gimp-edit-clear layer)
+  (gimp-drawable-edit-clear layer)
   (restore-selection img)
   )
 
@@ -686,7 +700,7 @@ recurses down a layer group even if it passes the test"
                            (set! reset-map (cons (list cur-index reset) reset-map))))))))
      tag)
 
-    (for-each 
+    (for-each
      (lambda (action-str)
        (let ((action (parse-action img action-str)))
          (if action
@@ -698,10 +712,10 @@ recurses down a layer group even if it passes the test"
                (when (> layer-index max-index)
                      (set! max-index layer-index)
                      (if (not (cdr gll)) (clear-layer img (car gll) (assv layer-index reset-map))))
-               (let ((source-layer (if (or (= current-source -1) 
+               (let ((source-layer (if (or (= current-source -1)
                                            (> current-source max-index))
                                        layer
-                                      (car (get-linked-layer img layer pos-layer 
+                                      (car (get-linked-layer img layer pos-layer
                                                              tag-index current-source)))))
                  (action source-layer (car gll) opts))))))
      tag)
@@ -721,15 +735,16 @@ recurses down a layer group even if it passes the test"
      tags)
   ))
 
-(define (layerscript-process-all img)
+(define (layerscript-process-all img drawables)
+  (script-fu-use-v3)
   (srand (realtime))
   (gimp-image-undo-group-start img)
-  (let ((active-layer (car (gimp-image-get-active-layer img))))
-    (walk-layers-recursive-full 
+  (let ((active-layer (gimp-image-get-selected-layers img)))
+    (walk-layers-recursive-full
      img #f
      (lambda (layer) (layerscript-process-layer img layer)))
-    (if (not (= active-layer -1))
-        (gimp-image-set-active-layer img active-layer)))
+    (if (not (= (vector-length active-layer) 0))
+        (gimp-image-set-selected-layers img active-layer)))
   (gimp-image-undo-group-end img)
   (gimp-displays-flush))
 
@@ -737,31 +752,30 @@ recurses down a layer group even if it passes the test"
 
 (define script-fu-layerscript-process-all lscr::layerscript-process-all)
 
-(script-fu-register
+(script-fu-register-filter
  "script-fu-layerscript-process-all"
  "Process LayerScript tags"
  "Process all LayerScript tags"
  "Timofei Shatrov"
- "Copyright 2013"
- "July 7, 2013"
- "RGB RGBA GRAY GRAYA" 
- SF-IMAGE     "Image to use"       0
+ "Copyright 2025-2026"
+ "2025"
+ "RGB RGBA GRAY GRAYA"
+ SF-ONE-OR-MORE-DRAWABLE
  )
 
 (script-fu-menu-register "script-fu-layerscript-process-all" "<Image>/Script-Fu/LayerScript")
 
 (define script-fu-layerscript-modify-color-register lscr::layerscript-modify-color-register)
 
-(script-fu-register
+(script-fu-register-filter
  "script-fu-layerscript-modify-color-register"
  "Modify color registers..."
  "Modify a color register attached to active layer"
  "Timofei Shatrov"
- "Copyright 2013"
- "July 8, 2013"
+ "Copyright 2025-2026"
+ "2025"
  "RGB RGBA GRAY GRAYA"
- SF-IMAGE     "Image to use"       0
- SF-DRAWABLE  "Current layer"      0
+ SF-ONE-DRAWABLE
  SF-ADJUSTMENT "Register" '(0 0 255 1 1 0 SF-SPINNER)
  SF-COLOR "Color" '(0 0 0)
  SF-TOGGLE "Clear register" 0
