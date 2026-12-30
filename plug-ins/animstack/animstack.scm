@@ -1,6 +1,8 @@
 ;;; GIMP Animation Tools
 ;;; by Timofei Shatrov
-;;; v. 0.64 - GIMP 3 Script-Fu v3 port
+;;; v. 0.65 - GIMP 3 compatible
+;;; put this file under plug-ins/animstack/animstack.scm in your GIMP 3 plug-ins folder
+
 
 (define (display-to-string value)
   "Prints anything to string using display function"
@@ -531,7 +533,11 @@ where tag might be #f"
   (animstack-save-selection img)
   (gimp-item-set-visible bg-layer #f)
   (gimp-image-select-item img CHANNEL-OP-REPLACE layer)
-  (gimp-threshold (gimp-image-get-selection img) 0 threshold)
+  (let ((chl (gimp-selection-save img)))
+    (gimp-selection-none img)
+    (gimp-threshold chl 0 threshold)
+    (gimp-image-select-item img CHANNEL-OP-REPLACE chl)
+    (gimp-image-remove-channel img chl))
   (gimp-layer-add-alpha bg-layer)
   (gimp-drawable-edit-clear bg-layer)
   (gimp-item-set-visible bg-layer #t)
