@@ -17,17 +17,17 @@ BgMask (not yet GIMP 3 compatible)
 ------
 Masking/background extraction
 
-* [GIMP Registry page](https://html-preview.github.io/?url=https://github.com/tshatrov/scriptfu/blob/gimp-3/bgmask.htm)
+* [GIMP Registry page](https://html-preview.github.io/?url=https://github.com/tshatrov/scriptfu/blob/master/bgmask.htm)
 
 Export Layers Plus (GIMP 3 compatible)
 ------------------
 Export layers as individual images
 
-* [GIMP Registry page](https://html-preview.github.io/?url=https://github.com/tshatrov/scriptfu/blob/gimp-3/export-layers-plus.htm)
+* [GIMP Registry page](https://html-preview.github.io/?url=https://github.com/tshatrov/scriptfu/blob/master/export-layers-plus.htm)
 
 Layerscript (GIMP 3 compatible)
 -----------
 
 Automate non-destructive actions such as drop-shadows based on tags in layer names
 
-* [Documentation](https://html-preview.github.io/?url=https://github.com/tshatrov/scriptfu/blob/gimp-3/layerscript.html) (WIP)
+* [Documentation](https://html-preview.github.io/?url=https://github.com/tshatrov/scriptfu/blob/master/layerscript.html) (WIP)
