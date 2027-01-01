@@ -1,5 +1,5 @@
 ;;; Extract background/foreground from animation
-;;; v. 0.3 - GIMP 3 Script-Fu v3 port
+;;; v. 0.4 - GIMP 3 Script-Fu v3 port + cycle layer functionality
 
 
 (define (bgmask-selection-exists? img)
