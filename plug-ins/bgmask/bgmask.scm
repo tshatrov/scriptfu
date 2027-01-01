@@ -14,7 +14,7 @@
 
 (define (bgmask-layer-mask layer)
   (let ((mask (gimp-layer-get-mask layer)))
-    (bgmask-object-present? mask)))
+    (and (bgmask-object-present? mask) mask)))
 
 (define (bgmask-layer-in-list? layer lst)
   (cond ((null? lst) #f)
@@ -78,6 +78,7 @@
     (gimp-image-insert-layer img layer1-copy 0 0)
     (gimp-image-insert-layer img layer2-copy 0 0)
     (gimp-layer-set-mode layer2-copy LAYER-MODE-DIFFERENCE-LEGACY)
+    (gimp-item-set-visible layer2-copy #t)
     (let ((layer (gimp-image-merge-down img layer2-copy CLIP-TO-BOTTOM-LAYER)))
       (cond ((> buffer 0)
              (bgmask-desaturate layer)
@@ -108,6 +109,7 @@
               (opacity (gimp-layer-get-opacity layer)))
          (cond ((> i 1)
                 (gimp-layer-set-opacity layer (/ opacity i))
+                (gimp-item-set-visible layer #t)
                 (set! res (gimp-image-merge-down img layer CLIP-TO-BOTTOM-LAYER)))
                (else (set! res layer)))
          (set! i (+ i 1))))
@@ -128,6 +130,7 @@
            (pos (gimp-image-get-item-position img matrix)))
        (gimp-image-insert-layer img prime-copy 0 pos)
        (gimp-layer-set-mode prime-copy LAYER-MODE-DIFFERENCE-LEGACY)
+       (gimp-item-set-visible prime-copy #t)
        (let ((merged (gimp-image-merge-down img prime-copy CLIP-TO-BOTTOM-LAYER)))
          (bgmask-threshold merged 1 255)
          merged)))
@@ -167,6 +170,7 @@
          (if prime-matrix
              (begin
                (gimp-layer-set-mode matrix-copy LAYER-MODE-DARKEN-ONLY-LEGACY)
+               (gimp-item-set-visible matrix-copy #t)
                (set! prime-matrix (gimp-image-merge-down img matrix-copy CLIP-TO-BOTTOM-LAYER)))
              (set! prime-matrix matrix-copy))))
      matrices)
@@ -389,6 +393,7 @@
                      (gimp-floating-sel-to-layer floating)
                      (gimp-image-reorder-item img floating group 2)
                      (gimp-item-set-visible floating #t)
+                     (gimp-item-set-visible bg-layer #t)
                      (let ((new-bg (gimp-image-merge-down img bg-layer CLIP-TO-IMAGE)))
                        (gimp-item-set-name new-bg *bgmask-manual-bg-layer-name*)))))))))
 
@@ -621,3 +626,86 @@
  )
 
 (script-fu-menu-register "script-fu-bgmask-blend-edges" "<Image>/Script-Fu/BgMask")
+
+;; Ported from cycle-layer-visibility_0.scm (version 0.2)
+;; Original authors: Edward Hutchins & Randall Sawyer.
+
+(define (bgmask-cycle-layers img)
+  (let* ((all-layers (gimp-image-get-layers img))
+         (count (vector-length all-layers))
+         (skip-top-group
+          (and (> count 0)
+               (let ((top-layer (vector-ref all-layers 0)))
+                 (and (gimp-item-is-group top-layer)
+                      (string=? (gimp-item-get-name top-layer)
+                                *bgmask-manual-bg-group-name*))))))
+    (if (not skip-top-group)
+        all-layers
+        (let ((layers (make-vector (- count 1)))
+              (j 0))
+          (do ((i 1 (+ i 1)))
+              ((= i count))
+            (vector-set! layers j (vector-ref all-layers i))
+            (set! j (+ j 1)))
+          layers))))
+
+(define (bgmask-cycle-layer-position layers current-layer)
+  (let loop ((i 0))
+    (cond ((= i (vector-length layers)) -1)
+          ((equal? current-layer (vector-ref layers i)) i)
+          (else (loop (+ i 1))))))
+
+(define (bgmask-cycle-layer-visibility img current-layer select-layer)
+  (let* ((layers (bgmask-cycle-layers img))
+         (num-layers (vector-length layers))
+         (layer-pos (bgmask-cycle-layer-position layers current-layer)))
+    (if (and (> num-layers 0) (>= layer-pos 0))
+        (let* ((new-layer-pos (select-layer layer-pos))
+               (i (- num-layers 1)))
+          (if (< new-layer-pos 0) (set! new-layer-pos i))
+          (if (> new-layer-pos i) (set! new-layer-pos 0))
+          (gimp-image-undo-group-start img)
+          (gimp-image-set-selected-layers img
+                                          (vector (vector-ref layers new-layer-pos)))
+          (while (>= i 0)
+            (let ((layer (vector-ref layers i)))
+              (gimp-item-set-visible layer (if (= i new-layer-pos) #t #f))
+              (set! i (- i 1))))
+          (gimp-image-undo-group-end img)
+          (gimp-displays-flush)))))
+
+(define (cycle-layer-visibility-prev img drawables)
+  (script-fu-use-v3)
+  (if (> (vector-length drawables) 0)
+      (bgmask-cycle-layer-visibility img (vector-ref drawables 0)
+                                     (lambda (pos) (- pos 1)))))
+
+(define (cycle-layer-visibility-next img drawables)
+  (script-fu-use-v3)
+  (if (> (vector-length drawables) 0)
+      (bgmask-cycle-layer-visibility img (vector-ref drawables 0)
+                                     (lambda (pos) (+ pos 1)))))
+
+(script-fu-register-filter
+ "cycle-layer-visibility-prev"
+ "Select Previous Layer Only"
+ "Select the layer above the current layer, making it the only visible layer"
+ "Edward Hutchins & Randall Sawyer"
+ "Edward Hutchins & Randall Sawyer"
+ "2009"
+ "*"
+ SF-ONE-DRAWABLE)
+
+(script-fu-menu-register "cycle-layer-visibility-prev" "<Image>/Script-Fu/BgMask")
+
+(script-fu-register-filter
+ "cycle-layer-visibility-next"
+ "Select Next Layer Only"
+ "Select the layer below the current layer, making it the only visible layer"
+ "Edward Hutchins & Randall Sawyer"
+ "Edward Hutchins & Randall Sawyer"
+ "2009"
+ "*"
+ SF-ONE-DRAWABLE)
+
+(script-fu-menu-register "cycle-layer-visibility-next" "<Image>/Script-Fu/BgMask")
